@@ -309,7 +309,7 @@ textarea.input{resize:vertical;min-height:60px;font-family:inherit;}
     <button id="btnLogin" onclick="doLogin()">Ingresar</button>
     <div class="login-error" id="loginError"></div>
     <div class="login-status" id="loginStatus"></div>
-    <div style="margin-top:14px;font-size:11px;color:var(--text-dim2);">v2026.08.03</div>
+    <div style="margin-top:14px;font-size:11px;color:var(--text-dim2);">v2026.08.05</div>
   </div>
 </div>
 
@@ -340,7 +340,7 @@ textarea.input{resize:vertical;min-height:60px;font-family:inherit;}
     </div>
     <div class="sidebar-foot">
       <div class="sync-badge" id="syncBadge"><span class="dot-sync" id="syncDot"></span><span id="syncText">Sincronizando…</span></div>
-      <div style="font-size:10.5px;color:var(--text-dim2);padding:2px 0 4px;">Versión v2026.08.03</div>
+      <div style="font-size:10.5px;color:var(--text-dim2);padding:2px 0 4px;">Versión v2026.08.05</div>
       <button class="btn-logout" onclick="doLogout()">Cerrar sesión</button>
     </div>
   </aside>
@@ -731,7 +731,8 @@ textarea.input{resize:vertical;min-height:60px;font-family:inherit;}
         <div class="section-title">Cuadre de caja</div>
         <div id="cuadreCaja"></div>
         <div class="flex-between mt16" style="gap:10px;">
-          <button class="btn btn-ghost" id="btnImprimirCierre" style="flex:1;justify-content:center;">🖨️ Imprimir reporte del día</button>
+          <button class="btn btn-ghost" id="btnImprimirCierre" style="flex:1;justify-content:center;" title="Reporte tamaño carta con el resumen y todas las facturas del día">📄 Imprimir reporte carta</button>
+          <button class="btn btn-ghost" id="btnImprimirCierreTicket" style="justify-content:center;" title="Imprimir en formato ticket">🧾 Ticket</button>
           <button class="btn btn-primary" id="btnCerrarCaja" style="flex:1;justify-content:center;">🔒 Cerrar caja del día</button>
         </div>
       </div>
@@ -2845,16 +2846,87 @@ function renderCartera(){
   const total = pending.reduce((a,s)=>a+saleSaldo(s),0);
   // "Recaudado hoy" en Cartera = solo abonos que recuperan saldos pendientes de facturas
   // anteriores (registrados con "Registrar pago"), NO ventas nuevas pagadas de una vez.
-  const cobradoHoy = openPaymentsToday(false).filter(p=>p.fromCartera).reduce((a,p)=>a+p.amount,0);
+  // La tarjeta vuelve a $0 al cerrar la caja (cuenta solo lo recaudado desde
+  // el último cierre). El detalle que se abre al hacer clic muestra todo el
+  // día, marcando lo que ya quedó incluido en el cierre.
+  const recaudadosDia = recaudosCarteraDelDia(new Date());
+  const pendientesCierre = recaudadosDia.filter(r=>!recaudoYaEnCierre(r.p));
+  const cobradoHoy = pendientesCierre.reduce((a,r)=>a+r.p.amount,0);
+  const cardRecaudo = kpiCard("✅","bg-green","Recaudado hoy", money(cobradoHoy),
+      pendientesCierre.length ? `🔍 Ver facturas (${pendientesCierre.length})`
+        : (recaudadosDia.length ? `🔍 Ver recaudos del día (${recaudadosDia.length} ya en cierre)` : 'Sin recaudos hoy'))
+    .replace('<div class="card kpi">', '<div class="card kpi" style="cursor:pointer;" onclick="verRecaudadoCartera()" title="Ver las facturas recaudadas y sus valores">');
   document.getElementById('carteraKpi').innerHTML =
     kpiCard("💳","bg-yellow","Cartera pendiente", money(total),"") +
     kpiCard("📄","bg-violet","Facturas con saldo", pending.length,"") +
-    kpiCard("✅","bg-green","Recaudado hoy", money(cobradoHoy),"");
+    cardRecaudo;
+}
+// ¿Este pago de HOY ya quedó incluido en el cierre de caja de hoy?
+function recaudoYaEnCierre(p){
+  if(!isToday(p.date)) return false;
+  const lc = lastCierreTime();
+  return !!lc && new Date(p.date) <= lc;
+}
+// Pagos de cartera (saldos/abonos registrados con "Registrar pago") de un día.
+// Solo LEE las facturas: no cambia ni borra nada.
+function recaudosCarteraDelDia(dia){
+  const out = [];
+  state.sales.forEach(s=>{
+    if(s.status==='Anulada') return;
+    (s.payments||[]).forEach((p,idx)=>{
+      if(p.fromCartera && isToday(p.date, dia)) out.push({s, p, idx});
+    });
+  });
+  out.sort((a,b)=>new Date(b.p.date)-new Date(a.p.date));
+  return out;
+}
+// Ventana con el detalle de lo recaudado en cartera (por defecto hoy; se puede
+// elegir otro día). Cada fila tiene botón para abrir la factura.
+function verRecaudadoCartera(fechaStr){
+  const fecha = fechaStr || todayInputStr();
+  const [y,m,d] = fecha.split('-').map(n=>parseInt(n,10));
+  const dia = new Date(y, m-1, d, 12, 0, 0);
+  const lista = recaudosCarteraDelDia(dia);
+  const total = lista.reduce((a,r)=>a+r.p.amount,0);
+  const porMedio = {};
+  lista.forEach(r=>{ porMedio[r.p.method]=(porMedio[r.p.method]||0)+r.p.amount; });
+  const esHoy = fecha===todayInputStr();
+  document.getElementById('modalTitle').textContent = 'Recaudado en cartera';
+  document.getElementById('modalBody').innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;">
+      <span class="text-dim" style="font-size:12.5px;">Día:</span>
+      <input class="input" type="date" id="recaudoFecha" value="${fecha}" style="max-width:170px;padding:6px 10px;" onchange="verRecaudadoCartera(this.value)">
+      ${esHoy?'':`<button class="btn btn-ghost btn-sm" onclick="verRecaudadoCartera()">Hoy</button>`}
+    </div>
+    ${lista.length ? `
+    <div class="sticky-table-wrap scroll-thin" style="max-height:340px;">
+      <table style="font-size:12.5px;"><thead><tr><th>Factura</th><th>Cliente</th><th>Medio</th><th style="text-align:right;">Valor recaudado</th><th style="text-align:right;">Saldo actual</th><th></th></tr></thead>
+      <tbody>${lista.map(({s,p})=>{
+        const saldo = saleSaldo(s);
+        return `<tr>
+          <td>#${s.id}<br><span class="text-dim" style="font-size:10.5px;">factura del ${new Date(s.date).toLocaleDateString('es-CO')}</span></td>
+          <td>${s.client}</td>
+          <td>${p.method||'—'}</td>
+          <td style="text-align:right;"><b>${money(p.amount)}</b>${esHoy&&recaudoYaEnCierre(p)?'<br><span class="text-dim" style="font-size:10.5px;">✓ ya en cierre</span>':''}</td>
+          <td style="text-align:right;">${saldo>0.01?`<span style="color:var(--yellow);">${money(saldo)}</span>`:'<span style="color:var(--green);">Pagada</span>'}</td>
+          <td><button class="btn btn-ghost btn-sm" onclick="viewInvoice(${s.id})" title="Abrir la factura">📄 Ver</button></td>
+        </tr>`;}).join('')}</tbody></table>
+    </div>
+    <div style="margin-top:12px;">
+      ${Object.keys(porMedio).map(k=>`<div class="pay-breakdown-row"><span>${k}</span><b>${money(porMedio[k])}</b></div>`).join('')}
+      <div class="pay-breakdown-row net"><span>Total recaudado (${lista.length} pago${lista.length===1?'':'s'})</span><b>${money(total)}</b></div>
+      ${esHoy&&lista.some(r=>recaudoYaEnCierre(r.p))?`
+      <div class="pay-breakdown-row"><span>Ya incluido en el cierre de caja</span><b>${money(lista.filter(r=>recaudoYaEnCierre(r.p)).reduce((a,r)=>a+r.p.amount,0))}</b></div>
+      <div class="pay-breakdown-row"><span>Desde el último cierre (lo que muestra la tarjeta)</span><b>${money(lista.filter(r=>!recaudoYaEnCierre(r.p)).reduce((a,r)=>a+r.p.amount,0))}</b></div>`:''}
+    </div>`
+    : `<div class="empty-state"><div class="ic">💳</div>No hubo recaudos de cartera ${esHoy?'hoy':'ese día'}.</div>`}`;
+  document.getElementById('modalActions').innerHTML = `<button class="btn btn-primary" onclick="closeModal()">Cerrar</button>`;
+  document.getElementById('modalDetail').classList.add('show');
 }
 function openCobro(id){
   const s = state.sales.find(x=>x.id===id);
   const saldo = saleSaldo(s);
-  const hoy = new Date().toISOString().slice(0,10);
+  const hoy = todayInputStr(); // fecha local (antes en UTC: después de las 7 pm salía el día siguiente)
   document.getElementById('modalTitle').textContent = `Registrar pago — Factura #${s.id}`;
   document.getElementById('modalBody').innerHTML = `
     <p class="text-dim">${s.client} · Saldo pendiente: <b style="color:var(--yellow)">${money(saldo)}</b></p>
@@ -2874,7 +2946,9 @@ function confirmCobro(id){
   let val = parseFloat(document.getElementById('cobroValor').value)||0;
   const method = document.getElementById('cobroMetodo').value;
   const fechaVal = document.getElementById('cobroFecha')?.value;
-  const fecha = fechaVal ? new Date(fechaVal + 'T12:00:00') : new Date();
+  // Si el pago es de hoy se guarda con la hora real (así, si llega después de
+  // cerrar la caja, queda pendiente para sumarlo al cierre); si es de otro día, al mediodía.
+  const fecha = (!fechaVal || fechaVal===todayInputStr()) ? new Date() : new Date(fechaVal + 'T12:00:00');
   if(val<=0){ toast('Ingresa un valor válido'); return; }
   if(val>saldo) val = saldo;
   s.payments = s.payments||[];
@@ -2891,7 +2965,8 @@ function editPago(saleId, payIdx){
     if(!s||!s.payments||!s.payments[payIdx]){ toast('Pago no encontrado'); return; }
     const p = s.payments[payIdx];
     const d = p.date instanceof Date ? p.date : new Date(p.date);
-    const fechaActual = d.toISOString().slice(0,10);
+    const pad2 = n=>String(n).padStart(2,'0');
+    const fechaActual = d.getFullYear()+'-'+pad2(d.getMonth()+1)+'-'+pad2(d.getDate()); // fecha local, no UTC
     document.getElementById('modalTitle').textContent = 'Editar pago';
     document.getElementById('modalBody').innerHTML = `
       <p class="text-dim">Factura #${saleId} · ${s.client}</p>
@@ -2913,7 +2988,12 @@ function confirmEditPago(saleId, payIdx){
   const valor = parseFloat(document.getElementById('editPagoValor').value)||0;
   const metodo = document.getElementById('editPagoMetodo').value;
   if(!fechaVal||valor<=0){ toast('Verifica los datos'); return; }
-  s.payments[payIdx].date = new Date(fechaVal + 'T12:00:00');
+  // Si no se cambió la fecha, se conserva la hora original del pago (antes se
+  // movía siempre al mediodía, lo que podía sacarlo de un cierre ya hecho).
+  const fechaOrig = new Date(s.payments[payIdx].date);
+  const pad2 = n=>String(n).padStart(2,'0');
+  const fechaOrigStr = fechaOrig.getFullYear()+'-'+pad2(fechaOrig.getMonth()+1)+'-'+pad2(fechaOrig.getDate());
+  if(fechaVal!==fechaOrigStr) s.payments[payIdx].date = new Date(fechaVal + 'T12:00:00');
   s.payments[payIdx].amount = valor;
   s.payments[payIdx].method = metodo;
   s.status = saleSaldo(s)<=0 ? 'Pagada' : 'Abono';
@@ -4434,7 +4514,29 @@ document.getElementById('btnCerrarCaja').addEventListener('click', ()=>{
   if(!hasMovimientos){ toast('No hay ventas ni pagos para cerrar en esta fecha'); return; }
   doCloseCaja(false);
 });
-document.getElementById('btnImprimirCierre').addEventListener('click', ()=>{ printCierre(buildClosureSnapshot(false)); });
+// Reporte del día que se está viendo en Cierre de caja (hoy o la fecha elegida).
+// Toma TODOS los pagos del día; si ese día ya tiene un cierre guardado, incluye
+// también sus gastos, su sueldo y sus ajustes manuales, para que el reporte
+// muestre el día completo (lo mismo que quedaría al "Sumar al cierre").
+// Solo arma el reporte para imprimir: no guarda ni cambia nada.
+function reporteDiaCierreSnap(){
+  const snap = buildClosureSnapshot(true);
+  const existing = state.cashClosures.find(c=>c.dayKey===snap.dayKey);
+  if(existing){
+    const ajusteEfe = (existing.ingresoEfectivo||0) - ((existing.byPay&&existing.byPay['Efectivo'])||0);
+    snap.ingresoEfectivo += ajusteEfe;
+    snap.gastos = (existing.gastos||[]).concat(snap.gastos||[]);
+    snap.gastosTotal = snap.gastos.reduce((a,g)=>a+(Number(g.value)||0),0);
+    if(existing.sueldo>0){
+      if(snap.sueldo>0 && snap.sueldoMethod===existing.sueldoMethod) snap.sueldo += existing.sueldo;
+      else if(!(snap.sueldo>0)){ snap.sueldo = existing.sueldo; snap.sueldoMethod = existing.sueldoMethod; }
+    }
+    snap.efectivoGuardar = snap.ingresoEfectivo - snap.gastosTotal - (snap.sueldoMethod==='Efectivo' ? (snap.sueldo||0) : 0);
+  }
+  return snap;
+}
+document.getElementById('btnImprimirCierre').addEventListener('click', ()=>{ printCierreLetterSnap(reporteDiaCierreSnap()); });
+document.getElementById('btnImprimirCierreTicket')?.addEventListener('click', ()=>{ printCierre(reporteDiaCierreSnap()); });
 
 // Suma al cierre YA EXISTENTE de un día todo lo que llegó después de hacerlo:
 // saldos/abonos/ventas recibidos, gastos anotados y sueldo pendiente.
@@ -4599,8 +4701,8 @@ function saveEditCierre(i){
 }
 
 function reprintCierre(i){ printCierre(state.cashClosures[i]); }
-function printCierreLetter(i){
-  const snap = state.cashClosures[i];
+function printCierreLetter(i){ printCierreLetterSnap(state.cashClosures[i]); }
+function printCierreLetterSnap(snap){
   const area = document.getElementById('printArea');
   area.classList.add('print-letter');
   const byPayRows = Object.keys(snap.byPay).length
